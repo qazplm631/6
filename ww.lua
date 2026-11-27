@@ -1035,7 +1035,7 @@ local function buildUI()
                 pingValue.Text = display
                 pingValue.TextColor3 = color
             end
-            task.wait(1)
+            task.wait(120)
         end
     end)
 
