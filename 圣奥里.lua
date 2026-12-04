@@ -1,3 +1,9 @@
+--[[============================================================
+  MMHub 终极整合版 
+  
+  适配：Delta / Arceus X / Fluxus / Hydrogen 等
+============================================================]]--
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -11,8 +17,9 @@ if not LocalPlayer then
     LocalPlayer = Players.LocalPlayer
 end
 
-if getgenv and getgenv().MMHub_Unload then pcall(getgenv().MMHub_Unload) end
+if getgenv and getgenv().PYHub_Unload then pcall(getgenv().PYHub_Unload) end
 
+-- ==================== 公共依赖与全局状态 ====================
 local RemoteFolder = ReplicatedStorage:WaitForChild("Remote", 30)
 local PlayerEvent = RemoteFolder and RemoteFolder:FindFirstChild("PlayerEvent", 30)
 local PlayerFunc = RemoteFolder and RemoteFolder:FindFirstChild("PlayerFunc", 30)
@@ -72,6 +79,7 @@ local function resolveGuiParent()
     return LocalPlayer:WaitForChild("PlayerGui")
 end
 
+-- ==================== 1. 隐身 ====================
 local ghostRenderConn
 local function setGhostVisuals(character, enabled)
     if not character then return end
@@ -118,6 +126,7 @@ local function setGhostMode(enabled)
     end
 end
 
+-- ==================== 2. 透视 & 逃犯 & 强盗 ====================
 local CFG = { Enabled = true, Box = true, Name = true, Health = true, Distance = true, Tracer = false, Skeleton = false, TeamCheck = true, VisCheck = false, ShowFugitive = true, MaxDistance = 1500, FPS = 20 }
 local ATM = { Enabled = State.Invasion, Delay = 0.5, Original = nil, Hooked = false, Status = "未初始化" }
 
@@ -244,6 +253,7 @@ local renderConnection = RunService.RenderStepped:Connect(function()
                     
                     local isFugitive = plr.Team and plr.Team.Name == "Civilian" and (plr:GetAttribute("CombatMode") or plr:GetAttribute("Pursuit"))
                     if CFG.ShowFugitive and isFugitive then 
+                        -- 修复：如果使用 Drawing API，则前缀改用英文防止中文乱码
                         local prefix = HAS_DRAWING and "[Wanted] " or "[逃犯] "
                         drawName = prefix .. plr.Name
                         drawColor = C_FUGITIVE 
@@ -278,6 +288,7 @@ local renderConnection = RunService.RenderStepped:Connect(function()
     end)
 end)
 
+-- ==================== 3. 战斗逻辑 ====================
 local PoliceConfig = { range = 200, delay = 0.5, combatCheck = false, teleport = false }
 local autoCuffThread
 local function startAutoCuff()
@@ -319,6 +330,7 @@ end
 
 local CombatConfig = { auraRange = 50, auraDamage = 5, auraInterval = 0.05, auraOnlyPolice = false, auraOnlyCivilian = false, auraCombatCheck = false }
 
+-- ==================== 4. 性能合并主循环 ====================
 local lastAmmoTime, lastRapidTime, lastStaminaTime, lastAuraTime = 0, 0, 0, 0
 local mainLoopConnection = RunService.Heartbeat:Connect(function()
     local now = tick()
@@ -379,6 +391,7 @@ local mainLoopConnection = RunService.Heartbeat:Connect(function()
     end
 end)
 
+-- ==================== 5. 功能逻辑 (防摔/防娃娃) ====================
 local originalRagdollActivate, originalRagdollActivateServer
 pcall(function()
     local Ragdoll = require(ReplicatedStorage.Modules.Ragdoll)
@@ -471,18 +484,19 @@ local autoMoneyThread = task.spawn(function()
     end
 end)
 
+-- ==================== UI 构建 ====================
 local guiParent = resolveGuiParent()
-local oldGui = guiParent:FindFirstChild("MMHub_Main_UI")
+local oldGui = guiParent:FindFirstChild("PYHub_Main_UI")
 if oldGui then oldGui:Destroy() end
 
 local gui = Instance.new("ScreenGui")
-gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset, gui.DisplayOrder = "MMHub_Main_UI", false, true, 999999
+gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset, gui.DisplayOrder = "PYHub_Main_UI", false, true, 999999
 gui.Parent = guiParent
 
 local orb = Instance.new("TextButton", gui)
 orb.Size, orb.Position = UDim2.fromOffset(46, 46), UDim2.new(0, 10, 0.4, 0)
 orb.BackgroundColor3, orb.BackgroundTransparency = Color3.fromRGB(20, 22, 26), 0.08
-orb.Text, orb.Font, orb.TextSize, orb.TextColor3 = "M", Enum.Font.GothamBold, 20, C_VIS
+orb.Text, orb.Font, orb.TextSize, orb.TextColor3 = "P", Enum.Font.GothamBold, 20, C_VIS
 orb.BorderSizePixel, orb.AutoButtonColor = 0, false
 Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
 local orbStroke = Instance.new("UIStroke", orb)
@@ -497,7 +511,7 @@ panelStroke.Color, panelStroke.Thickness = Color3.fromRGB(60, 65, 78), 1
 
 local title = Instance.new("TextLabel", panel)
 title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -20, 0, 26), UDim2.fromOffset(10, 2), 1
-title.Text, title.Font, title.TextSize, title.TextColor3, title.TextXAlignment = "MM 综合面板", Enum.Font.GothamBold, 13, C_WHITE, Enum.TextXAlignment.Left
+title.Text, title.Font, title.TextSize, title.TextColor3, title.TextXAlignment = "PYHub 综合面板", Enum.Font.GothamBold, 13, C_WHITE, Enum.TextXAlignment.Left
 
 local closeBtn = Instance.new("TextButton", panel)
 closeBtn.Size, closeBtn.Position, closeBtn.BackgroundColor3, closeBtn.Text = UDim2.fromOffset(22, 22), UDim2.new(1, -28, 0, 4), Color3.fromRGB(48, 52, 62), "×"
@@ -591,6 +605,7 @@ local function makeSlider(parent, text, x, y, w, min, max, value, callback)
     return container
 end
 
+-- ==================== 页签 1：透视设置 ====================
 local pg1 = pages[1]
 makeToggle(pg1, "透视", 0, 0, 90, CFG.Enabled, function(v) CFG.Enabled = v end)
 makeToggle(pg1, "逃犯", 94, 0, 90, CFG.ShowFugitive, function(v) CFG.ShowFugitive = v end)
@@ -612,6 +627,7 @@ for i, item in ipairs(items) do
     refresh()
 end
 
+-- ==================== 页签 2：战斗设置 ====================
 local pg2 = pages[2]
 
 local auraLabel = Instance.new("TextLabel", pg2); auraLabel.Size, auraLabel.Position, auraLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,0), 1
@@ -640,6 +656,7 @@ rapidLabel.Text, rapidLabel.Font, rapidLabel.TextSize, rapidLabel.TextColor3, ra
 makeToggle(pg2, "快速射击", 0, 196, 90, State.rapidFire, function(v) State.rapidFire = v end)
 makeSlider(pg2, "射速RPM", 94, 196, 180, 100, 5000, RapidFireConfig.rpm, function(v) RapidFireConfig.rpm = v end)
 
+-- ==================== 页签 3：功能设置 ====================
 local pg3 = pages[3]
 
 local baseLabel = Instance.new("TextLabel", pg3); baseLabel.Size, baseLabel.Position, baseLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,0), 1
@@ -662,8 +679,9 @@ local exitBtn = Instance.new("TextButton", pg3)
 exitBtn.Size, exitBtn.Position, exitBtn.BackgroundColor3, exitBtn.Text = UDim2.new(1, 0, 0, 40), UDim2.fromOffset(0, 180), Color3.fromRGB(105, 43, 48), "彻底退出并卸载所有脚本"
 exitBtn.BorderSizePixel, exitBtn.Font, exitBtn.TextSize, exitBtn.TextColor3 = 0, Enum.Font.GothamBold, 12, C_WHITE
 Instance.new("UICorner", exitBtn).CornerRadius = UDim.new(0, 5)
-keepConnection(exitBtn.MouseButton1Click:Connect(function() if getgenv and getgenv().MMHub_Unload then getgenv().MMHub_Unload() end end))
+keepConnection(exitBtn.MouseButton1Click:Connect(function() if getgenv and getgenv().PYHub_Unload then getgenv().PYHub_Unload() end end))
 
+-- ==================== 拖动与展开交互 ====================
 local dragging, dragStart, startPos, moved = false, nil, nil, 0
 keepConnection(orb.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -686,6 +704,7 @@ keepConnection(orb.InputEnded:Connect(function(input)
     end
 end))
 
+-- ==================== 统一卸载机制 ====================
 local function unload()
     for k, _ in pairs(State) do
         if type(State[k]) == "boolean" then State[k] = false end
@@ -700,9 +719,9 @@ local function unload()
     for plr, o in pairs(OBJ) do pcall(dropObj, o); OBJ[plr] = nil end
     if Canvas then pcall(function() Canvas:Destroy() end) end
     if gui then pcall(function() gui:Destroy() end) end
-    if getgenv then getgenv().MMHub_Unload = nil end
-    print("[MMHub] Unloaded.")
+    if getgenv then getgenv().PYHub_Unload = nil end
+    print("[PYHub] 所有功能已彻底卸载。")
 end
-if getgenv then getgenv().MMHub_Unload = unload end
+if getgenv then getgenv().PYHub_Unload = unload end
 
-print("[MMHub] Loaded.")
+print("[MMHub] 乱码修复版加载完成 | 悬浮球 P 开启面板")
