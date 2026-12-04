@@ -1,12 +1,15 @@
 --[[============================================================
-  PYHub 终极整合版 (单悬浮球多页签面板)
-  功能：透视/强盗、自动手铐、杀戮光环、无限子弹
+  MM 终极整合版 (紧凑优化版 - 乱码修复)
+  功能：透视/逃犯、隐身、无限体力、自动手铐、光环、无限子弹、防摔、防娃娃、捡钱、滑动快速射击
   适配：Delta / Arceus X / Fluxus / Hydrogen 等
 ============================================================]]--
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GuiService = game:GetService("GuiService")
+local ContextActionService = game:GetService("ContextActionService")
 local LocalPlayer = Players.LocalPlayer
 
 if not LocalPlayer then
@@ -14,13 +17,28 @@ if not LocalPlayer then
     LocalPlayer = Players.LocalPlayer
 end
 
--- 重复执行清理
 if getgenv and getgenv().PYHub_Unload then pcall(getgenv().PYHub_Unload) end
 
--- ==================== 公共依赖 ====================
-local RemoteFolder = game:GetService("ReplicatedStorage"):WaitForChild("Remote", 30)
+-- ==================== 公共依赖与全局状态 ====================
+local RemoteFolder = ReplicatedStorage:WaitForChild("Remote", 30)
 local PlayerEvent = RemoteFolder and RemoteFolder:FindFirstChild("PlayerEvent", 30)
 local PlayerFunc = RemoteFolder and RemoteFolder:FindFirstChild("PlayerFunc", 30)
+
+local CharacterModule, CoreModule, InventoryModule
+pcall(function()
+    local framework = LocalPlayer:WaitForChild("PlayerScripts", 15):WaitForChild("Framework", 15)
+    CharacterModule = require(framework:WaitForChild("Character", 15))
+    CoreModule = require(framework:WaitForChild("Core", 15))
+    local inv = framework.Character:FindFirstChild("Inventory")
+    if inv then InventoryModule = require(inv) end
+end)
+
+local State = {
+    noRagdoll = false, noFallDamage = false, autoMoney = false, rapidFire = false,
+    autoCuff = false, auraEnabled = false, infiniteAmmo = false, stamina = false,
+    ghost = false, Invasion = true
+}
+local RapidFireConfig = { rpm = 1500 }
 
 local Connections = {}
 local function keepConnection(c) if c then table.insert(Connections, c) end return c end
@@ -61,12 +79,56 @@ local function resolveGuiParent()
     return LocalPlayer:WaitForChild("PlayerGui")
 end
 
--- ==================== 1. 透视 & 强盗 逻辑 ====================
-local CFG = {
-    Enabled = true, Box = true, Name = true, Health = true, Distance = true, Tracer = false, Skeleton = false,
-    TeamCheck = true, VisCheck = false, MaxDistance = 1500, FPS = 30, Invasion = true
-}
-local ATM = { Enabled = CFG.Invasion, Delay = 0.5, Original = nil, Hooked = false, Status = "未初始化" }
+-- ==================== 1. 隐身 ====================
+local ghostRenderConn
+local function setGhostVisuals(character, enabled)
+    if not character then return end
+    pcall(function()
+        character:SetAttribute("Invisible", enabled or nil)
+        for _, obj in ipairs(character:GetDescendants()) do
+            if obj:IsA("BasePart") and obj.Name ~= "HumanoidRootPart" then
+                obj.LocalTransparencyModifier = enabled and 0.55 or 0
+                obj.Material = enabled and Enum.Material.ForceField or Enum.Material.SmoothPlastic
+            elseif obj:IsA("Decal") and obj.Name == "face" then
+                obj.Transparency = enabled and 0.55 or 0
+            end
+        end
+    end)
+end
+
+local function setGhostMode(enabled)
+    State.ghost = enabled
+    local character = LocalPlayer.Character
+    if not character then return end
+    if enabled then
+        pcall(function()
+            local stuff = ReplicatedStorage:FindFirstChild("Stuff")
+            local locations = stuff and stuff:FindFirstChild("Locations")
+            local target = locations and locations:GetChildren()[1] or nil
+            if PlayerFunc then PlayerFunc:InvokeServer("hideCharacterLocation", target) end
+        end)
+        pcall(function()
+            if InventoryModule and InventoryModule.canEquipSlot then InventoryModule.canEquipSlot(true) end
+            if CharacterModule and CharacterModule.lockHumanoidState then CharacterModule.lockHumanoidState("ghostMode", nil) end
+            GuiService.TouchControlsEnabled = true
+            ContextActionService:UnbindAction("LoadingGuiNoResetOnDeath")
+            ContextActionService:UnbindAction("DisableCameraMovementNoResetOnDeath")
+        end)
+        setGhostVisuals(character, true)
+        if ghostRenderConn then ghostRenderConn:Disconnect() end
+        ghostRenderConn = RunService.RenderStepped:Connect(function()
+            if State.ghost and LocalPlayer.Character then setGhostVisuals(LocalPlayer.Character, true) end
+        end)
+    else
+        if ghostRenderConn then ghostRenderConn:Disconnect(); ghostRenderConn = nil end
+        pcall(function() if PlayerFunc then PlayerFunc:InvokeServer("hideCharacterLocation", false) end end)
+        setGhostVisuals(character, false)
+    end
+end
+
+-- ==================== 2. 透视 & 逃犯 & 强盗 ====================
+local CFG = { Enabled = true, Box = true, Name = true, Health = true, Distance = true, Tracer = false, Skeleton = false, TeamCheck = true, VisCheck = false, ShowFugitive = true, MaxDistance = 1500, FPS = 20 }
+local ATM = { Enabled = State.Invasion, Delay = 0.5, Original = nil, Hooked = false, Status = "未初始化" }
 
 local function installATMHook()
     if ATM.Hooked then return true end
@@ -100,8 +162,8 @@ if not HAS_DRAWING then
     Canvas = sg
 end
 
-local C_WHITE = Color3.fromRGB(255, 255, 255)
-local C_VIS, C_HID = Color3.fromRGB(0, 255, 140), Color3.fromRGB(255, 60, 60)
+local C_WHITE, C_VIS, C_HID = Color3.fromRGB(255,255,255), Color3.fromRGB(0, 255, 140), Color3.fromRGB(255, 60, 60)
+local C_FUGITIVE = Color3.fromRGB(255, 0, 0)
 
 local function makeRect(filled, thickness)
     if HAS_DRAWING then
@@ -176,45 +238,63 @@ local renderConnection = RunService.RenderStepped:Connect(function()
             local o = OBJ[plr] or newObj(); OBJ[plr] = o
             local skip = (plr == LocalPlayer) or (CFG.TeamCheck and myTeam and plr.Team == myTeam)
             local char, hum, hrp = plr.Character, plr.Character and plr.Character:FindFirstChildOfClass("Humanoid"), plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            
             if not CFG.Enabled or skip or not hum or not hrp or hum.Health <= 0 then hideObj(o) else
                 local head = char:FindFirstChild("Head")
                 local sp1, on1 = cam:WorldToViewportPoint((head and head.Position or hrp.Position) + Vector3.new(0,0.7,0))
                 local sp2, on2 = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0,3,0))
                 local dist = (hrp.Position - cam.CFrame.Position).Magnitude
+                
                 if (not (on1 or on2)) or sp1.Z <= 0 or sp2.Z <= 0 or dist > CFG.MaxDistance then hideObj(o) else
                     local h = math.max(6, math.abs(sp2.Y - sp1.Y))
                     local w, bx, by, cx = h*0.55, sp1.X - h*0.55*0.5, sp1.Y, sp1.X
-                    local color = CFG.VisCheck and (isVisible(cam, char, hrp.Position) and C_VIS or C_HID) or C_VIS
-                    o.boxo.set(bx,by,w,h,Color3.new(0,0,0),CFG.Box); o.box.set(bx,by,w,h,color,CFG.Box); o.name.set(plr.Name,cx,by-16,C_WHITE,CFG.Name)
+                    local drawColor = C_VIS
+                    local drawName = plr.Name
+                    
+                    local isFugitive = plr.Team and plr.Team.Name == "Civilian" and (plr:GetAttribute("CombatMode") or plr:GetAttribute("Pursuit"))
+                    if CFG.ShowFugitive and isFugitive then 
+                        -- 修复：如果使用 Drawing API，则前缀改用英文防止中文乱码
+                        local prefix = HAS_DRAWING and "[Wanted] " or "[逃犯] "
+                        drawName = prefix .. plr.Name
+                        drawColor = C_FUGITIVE 
+                    end
+                    
+                    if CFG.VisCheck and not isVisible(cam, char, hrp.Position) then drawColor = C_HID end
+
+                    o.boxo.set(bx,by,w,h,Color3.new(0,0,0),CFG.Box)
+                    o.box.set(bx,by,w,h,drawColor,CFG.Box)
+                    o.name.set(drawName,cx,by-16,drawColor,CFG.Name)
+                    
                     local ratio = clamp01(hum.Health / math.max(hum.MaxHealth, 1))
-                    o.hpBg.set(bx-4,by,2,h,Color3.new(0,0,0),CFG.Health,0.35); o.hp.set(bx-4,by+h*(1-ratio),2,h*ratio,hpColor(ratio),CFG.Health,0.15)
-                    o.dist.set(string.format("%d m", math.floor(dist)),cx,by+h+2,color,CFG.Distance); o.ray.set(vpCenter.X,vpCenter.Y,cx,by+h,color,CFG.Tracer)
+                    o.hpBg.set(bx-4,by,2,h,Color3.new(0,0,0),CFG.Health,0.35)
+                    o.hp.set(bx-4,by+h*(1-ratio),2,h*ratio,hpColor(ratio),CFG.Health,0.15)
+                    o.dist.set(string.format("%d m", math.floor(dist)),cx,by+h+2,drawColor,CFG.Distance)
+                    o.ray.set(vpCenter.X,vpCenter.Y,cx,by+h,drawColor,CFG.Tracer)
+                    
                     local idx = 0
                     if CFG.Skeleton then
                         for _, pair in ipairs(char:FindFirstChild("UpperTorso") and BONES_R15 or BONES_R6) do
                             idx = idx + 1; local a, b, ln = char:FindFirstChild(pair[1]), char:FindFirstChild(pair[2]), o.bone[idx]
                             if a and b and ln then
                                 local pa, oa = cam:WorldToViewportPoint(a.Position); local pb, ob = cam:WorldToViewportPoint(b.Position)
-                                if oa and ob and pa.Z>0 and pb.Z>0 then ln.set(pa.X,pa.Y,pb.X,pb.Y,color,true) else ln.set(0,0,0,0,color,false) end
-                            elseif ln then ln.set(0,0,0,0,color,false) end
+                                if oa and ob and pa.Z>0 and pb.Z>0 then ln.set(pa.X,pa.Y,pb.X,pb.Y,drawColor,true) else ln.set(0,0,0,0,drawColor,false) end
+                            elseif ln then ln.set(0,0,0,0,drawColor,false) end
                         end
                     end
-                    for i=idx+1, #o.bone do o.bone[i].set(0,0,0,0,color,false) end
+                    for i=idx+1, #o.bone do o.bone[i].set(0,0,0,0,drawColor,false) end
                 end
             end
         end
     end)
 end)
 
--- ==================== 2. 自动手铐 逻辑 ====================
-local CuffState = { autoCuff = false }
+-- ==================== 3. 战斗逻辑 ====================
 local PoliceConfig = { range = 200, delay = 0.5, combatCheck = false, teleport = false }
 local autoCuffThread
-
 local function startAutoCuff()
     if autoCuffThread then return end
     autoCuffThread = task.spawn(function()
-        while CuffState.autoCuff do
+        while State.autoCuff do
             local _, _, myRoot = GetCharacter(LocalPlayer)
             if myRoot and PlayerFunc then
                 for _, player in ipairs(Players:GetPlayers()) do
@@ -248,49 +328,161 @@ local function startAutoCuff()
     end)
 end
 
--- ==================== 3. 杀戮光环 逻辑 ====================
-local CombatConfig = { auraEnabled = false, auraRange = 50, auraDamage = 5, auraInterval = 0.05, auraOnlyPolice = false, auraOnlyCivilian = false, auraCombatCheck = false }
-local auraLast = 0
-local auraConnection = RunService.Heartbeat:Connect(function()
-    if not CombatConfig.auraEnabled or not PlayerEvent then return end
-    local now = tick(); if now - auraLast < CombatConfig.auraInterval then return end
-    local _, _, myRoot = GetCharacter(LocalPlayer); if not myRoot then return end
-    local nearest, nearestDist
-    for _, player in ipairs(Players:GetPlayers()) do
-        if targetAllowed(player, CombatConfig.auraOnlyPolice, CombatConfig.auraOnlyCivilian) and IsAlive(player) and inCombat(player, CombatConfig.auraCombatCheck) then
-            local _, _, root = GetCharacter(player)
-            if root then
-                local dist = (root.Position - myRoot.Position).Magnitude
-                if dist <= CombatConfig.auraRange and (not nearestDist or dist < nearestDist) then nearestDist, nearest = dist, player end
+local CombatConfig = { auraRange = 50, auraDamage = 5, auraInterval = 0.05, auraOnlyPolice = false, auraOnlyCivilian = false, auraCombatCheck = false }
+
+-- ==================== 4. 性能合并主循环 ====================
+local lastAmmoTime, lastRapidTime, lastStaminaTime, lastAuraTime = 0, 0, 0, 0
+local mainLoopConnection = RunService.Heartbeat:Connect(function()
+    local now = tick()
+    if State.stamina and CoreModule and now - lastStaminaTime > 0.2 then
+        pcall(function() CoreModule.stamina = 100 end); lastStaminaTime = now
+    end
+    
+    if State.infiniteAmmo and now - lastAmmoTime > 0.2 then
+        local characters = workspace:FindFirstChild("Characters")
+        local charFolder = characters and characters:FindFirstChild(LocalPlayer.Name)
+        if charFolder then
+            for _, gun in ipairs(charFolder:GetChildren()) do
+                local config = gun:FindFirstChild("Config")
+                if config then
+                    local ammo, total = config:FindFirstChild("Ammo"), config:FindFirstChild("TotalAmmo")
+                    if ammo then pcall(function() ammo.Value = math.huge end) end
+                    if total then pcall(function() total.Value = math.huge end) end
+                end
             end
         end
+        lastAmmoTime = now
     end
-    if nearest then
-        local _, _, root = GetCharacter(nearest); local myPos = myRoot.Position
-        pcall(function()
-            PlayerEvent:FireServer("damage", { bodyParts = {{"Head", 1}}, shotCode = {myPos, (root.Position - myPos).Unit}, pos = root.Position, target = nearest, damageFactor = CombatConfig.auraDamage, bulletProofTool = false })
-        end)
-        auraLast = now
+    
+    if State.rapidFire and now - lastRapidTime > 0.5 then
+        if getgc then
+            local targetRPM = tonumber(RapidFireConfig.rpm) or 1500
+            for _, tbl in pairs(getgc(true)) do
+                if type(tbl) == "table" then
+                    if rawget(tbl, "SHOOT_MODE") ~= nil then pcall(function() rawset(tbl, "SHOOT_MODE", 2) end) end
+                    if rawget(tbl, "RPM") ~= nil then pcall(function() rawset(tbl, "RPM", targetRPM) end) end
+                end
+            end
+        end
+        lastRapidTime = now
+    end
+    
+    if State.auraEnabled and PlayerEvent and now - lastAuraTime > CombatConfig.auraInterval then
+        local _, _, myRoot = GetCharacter(LocalPlayer)
+        if myRoot then
+            local nearest, nearestDist
+            for _, player in ipairs(Players:GetPlayers()) do
+                if targetAllowed(player, CombatConfig.auraOnlyPolice, CombatConfig.auraOnlyCivilian) and IsAlive(player) and inCombat(player, CombatConfig.auraCombatCheck) then
+                    local _, _, root = GetCharacter(player)
+                    if root then
+                        local dist = (root.Position - myRoot.Position).Magnitude
+                        if dist <= CombatConfig.auraRange and (not nearestDist or dist < nearestDist) then nearestDist, nearest = dist, player end
+                    end
+                end
+            end
+            if nearest then
+                local _, _, root = GetCharacter(nearest); local myPos = myRoot.Position
+                pcall(function()
+                    PlayerEvent:FireServer("damage", { bodyParts = {{"Head", 1}}, shotCode = {myPos, (root.Position - myPos).Unit}, pos = root.Position, target = nearest, damageFactor = CombatConfig.auraDamage, bulletProofTool = false })
+                end)
+            end
+        end
+        lastAuraTime = now
     end
 end)
 
--- ==================== 4. 无限子弹 逻辑 ====================
-local AmmoState = { infiniteAmmo = false }
-local ammoConnection = RunService.Heartbeat:Connect(function()
-    if not AmmoState.infiniteAmmo then return end
-    local characters = workspace:FindFirstChild("Characters")
-    local charFolder = characters and characters:FindFirstChild(LocalPlayer.Name)
-    if not charFolder then return end
-    for _, gun in ipairs(charFolder:GetChildren()) do
-        local config = gun:FindFirstChild("Config")
-        if config then
-            local ammo, total = config:FindFirstChild("Ammo"), config:FindFirstChild("TotalAmmo")
-            if ammo then pcall(function() ammo.Value = math.huge end) end
-            if total then pcall(function() total.Value = math.huge end) end
+-- ==================== 5. 功能逻辑 (防摔/防娃娃) ====================
+local originalRagdollActivate, originalRagdollActivateServer
+pcall(function()
+    local Ragdoll = require(ReplicatedStorage.Modules.Ragdoll)
+    originalRagdollActivate = Ragdoll.activate
+    originalRagdollActivateServer = Ragdoll.activateServer
+    Ragdoll.activate = function(character, enable, duration, ...)
+        if State.noRagdoll and enable then return end
+        return originalRagdollActivate(character, enable, duration, ...)
+    end
+    if originalRagdollActivateServer then
+        Ragdoll.activateServer = function(character, enable, duration, ...)
+            if State.noRagdoll and enable then return end
+            return originalRagdollActivateServer(character, enable, duration, ...)
         end
     end
 end)
 
+local oldDamageNamecall
+pcall(function()
+    local mt = getrawmetatable(game)
+    if mt and setreadonly then
+        oldDamageNamecall = mt.__namecall
+        setreadonly(mt, false)
+        mt.__namecall = newcclosure(function(self, ...)
+            local args = {...}
+            local method = getnamecallmethod()
+            if State.noFallDamage and method == "FireServer" and tostring(self) == "PlayerEvent" and args[1] == "takeDamage" then return nil end
+            return oldDamageNamecall(self, ...)
+        end)
+        setreadonly(mt, true)
+    end
+end)
+
+local function getPromptPosition(prompt)
+    if not prompt or not prompt.Parent then return end
+    local parent = prompt.Parent
+    if parent:IsA("BasePart") then return parent.Position end
+    if parent:IsA("Attachment") then return parent.WorldPosition end
+    if parent:IsA("Model") then
+        local part = parent.PrimaryPart or parent:FindFirstChildWhichIsA("BasePart")
+        if part then return part.Position end
+    end
+end
+
+local function firePrompt(prompt)
+    if not prompt then return end
+    pcall(function()
+        if fireproximityprompt then fireproximityprompt(prompt, 0) else
+            prompt.HoldDuration = 0; prompt:InputHoldBegin(); task.wait(0.1); prompt:InputHoldEnd()
+        end
+    end)
+end
+
+local function teleportTo(pos)
+    local character, _, root = GetCharacter(LocalPlayer)
+    if not character or not root or not pos then return end
+    local cf = CFrame.new(pos + Vector3.new(0, 3, 0))
+    character:PivotTo(cf)
+    pcall(function()
+        if PlayerEvent then
+            local id = ((character:GetAttribute("CharPivotToId") or 0) + 1) % 100
+            character:SetAttribute("CharPivotToId", id)
+            PlayerEvent:FireServer("charPivotTo", cf, character, id)
+        end
+    end)
+end
+
+local autoMoneyThread = task.spawn(function()
+    while true do
+        if State.autoMoney then
+            local _, _, root = GetCharacter(LocalPlayer)
+            if root then
+                local bestPrompt, bestDist
+                for _, obj in ipairs(workspace:GetDescendants()) do
+                    if obj:IsA("ProximityPrompt") and (obj.Name == "CashDrop" or obj.Name == "GetItem") then
+                        local pos = getPromptPosition(obj)
+                        if pos then
+                            local dist = (root.Position - pos).Magnitude
+                            if not bestDist or dist < bestDist then bestDist, bestPrompt = dist, obj end
+                        end
+                    end
+                end
+                if bestPrompt and bestDist and bestDist < 60 then
+                    if bestDist > 8 then teleportTo(getPromptPosition(bestPrompt)); task.wait(0.3) end
+                    firePrompt(bestPrompt)
+                end
+            end
+        end
+        task.wait(0.5)
+    end
+end)
 
 -- ==================== UI 构建 ====================
 local guiParent = resolveGuiParent()
@@ -301,70 +493,63 @@ local gui = Instance.new("ScreenGui")
 gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset, gui.DisplayOrder = "PYHub_Main_UI", false, true, 999999
 gui.Parent = guiParent
 
--- 悬浮球
 local orb = Instance.new("TextButton", gui)
-orb.Size, orb.Position = UDim2.fromOffset(54, 54), UDim2.new(0, 10, 0.4, 0)
+orb.Size, orb.Position = UDim2.fromOffset(46, 46), UDim2.new(0, 10, 0.4, 0)
 orb.BackgroundColor3, orb.BackgroundTransparency = Color3.fromRGB(20, 22, 26), 0.08
-orb.Text, orb.Font, orb.TextSize, orb.TextColor3 = "P", Enum.Font.GothamBold, 22, C_VIS
+orb.Text, orb.Font, orb.TextSize, orb.TextColor3 = "P", Enum.Font.GothamBold, 20, C_VIS
 orb.BorderSizePixel, orb.AutoButtonColor = 0, false
 Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
 local orbStroke = Instance.new("UIStroke", orb)
 orbStroke.Color, orbStroke.Thickness, orbStroke.Transparency = C_VIS, 1.5, 0.2
 
--- 主面板
 local panel = Instance.new("Frame", gui)
-panel.Size, panel.AnchorPoint, panel.Position = UDim2.fromOffset(340, 440), Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 0)
+panel.Size, panel.AnchorPoint, panel.Position = UDim2.fromOffset(300, 380), Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 0)
 panel.BackgroundColor3, panel.BackgroundTransparency, panel.Visible = Color3.fromRGB(16, 17, 21), 0.035, false
-Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 local panelStroke = Instance.new("UIStroke", panel)
 panelStroke.Color, panelStroke.Thickness = Color3.fromRGB(60, 65, 78), 1
 
 local title = Instance.new("TextLabel", panel)
-title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -20, 0, 30), UDim2.fromOffset(12, 3), 1
-title.Text, title.Font, title.TextSize, title.TextColor3, title.TextXAlignment = "PYHub 综合面板", Enum.Font.GothamBold, 15, C_WHITE, Enum.TextXAlignment.Left
+title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -20, 0, 26), UDim2.fromOffset(10, 2), 1
+title.Text, title.Font, title.TextSize, title.TextColor3, title.TextXAlignment = "PYHub 综合面板", Enum.Font.GothamBold, 13, C_WHITE, Enum.TextXAlignment.Left
 
 local closeBtn = Instance.new("TextButton", panel)
-closeBtn.Size, closeBtn.Position, closeBtn.BackgroundColor3, closeBtn.Text = UDim2.fromOffset(25, 24), UDim2.new(1, -31, 0, 5), Color3.fromRGB(48, 52, 62), "×"
-closeBtn.Font, closeBtn.TextSize, closeBtn.TextColor3, closeBtn.BorderSizePixel = Enum.Font.GothamBold, 17, C_WHITE, 0
-Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+closeBtn.Size, closeBtn.Position, closeBtn.BackgroundColor3, closeBtn.Text = UDim2.fromOffset(22, 22), UDim2.new(1, -28, 0, 4), Color3.fromRGB(48, 52, 62), "×"
+closeBtn.Font, closeBtn.TextSize, closeBtn.TextColor3, closeBtn.BorderSizePixel = Enum.Font.GothamBold, 15, C_WHITE, 0
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
 keepConnection(closeBtn.MouseButton1Click:Connect(function() panel.Visible = false end))
 
--- 页签栏
 local tabBar = Instance.new("Frame", panel)
-tabBar.Size, tabBar.Position, tabBar.BackgroundTransparency = UDim2.new(1, -24, 0, 32), UDim2.fromOffset(12, 38), 1
+tabBar.Size, tabBar.Position, tabBar.BackgroundTransparency = UDim2.new(1, -20, 0, 28), UDim2.fromOffset(10, 32), 1
 local tabLayout = Instance.new("UIListLayout", tabBar)
-tabLayout.FillDirection, tabLayout.Padding, tabLayout.SortOrder = Enum.FillDirection.Horizontal, UDim.new(0, 6), Enum.SortOrder.LayoutOrder
+tabLayout.FillDirection, tabLayout.Padding, tabLayout.SortOrder = Enum.FillDirection.Horizontal, UDim.new(0, 4), Enum.SortOrder.LayoutOrder
 
-local pages = {}
-local tabBtns = {}
+local pages, tabBtns = {}, {}
 local COLOR_ON, COLOR_OFF = Color3.fromRGB(0, 105, 70), Color3.fromRGB(42, 45, 54)
-local currentTab = 1
 
 local function switchTab(index)
-    currentTab = index
     for i, pg in ipairs(pages) do pg.Visible = (i == index) end
     for i, btn in ipairs(tabBtns) do btn.BackgroundColor3 = (i == index) and COLOR_ON or COLOR_OFF end
 end
 
 for i, name in ipairs({"透视设置", "战斗设置", "功能设置"}) do
     local b = Instance.new("TextButton", tabBar)
-    b.Size, b.BackgroundColor3, b.BorderSizePixel = UDim2.fromOffset(100, 32), (i==1) and COLOR_ON or COLOR_OFF, 0
-    b.Text, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = name, Enum.Font.GothamMedium, 12, C_WHITE, false
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    b.Size, b.BackgroundColor3, b.BorderSizePixel = UDim2.fromOffset(90, 28), (i==1) and COLOR_ON or COLOR_OFF, 0
+    b.Text, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = name, Enum.Font.GothamMedium, 11, C_WHITE, false
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
     keepConnection(b.MouseButton1Click:Connect(function() switchTab(i) end))
     tabBtns[i] = b
     
     local pg = Instance.new("Frame", panel)
-    pg.Size, pg.Position, pg.BackgroundTransparency = UDim2.new(1, -24, 1, -82), UDim2.fromOffset(12, 78), 1
+    pg.Size, pg.Position, pg.BackgroundTransparency = UDim2.new(1, -20, 1, -70), UDim2.fromOffset(10, 66), 1
     pg.Visible = (i == 1)
     pages[i] = pg
 end
 
--- ==================== UI 辅助组件 ====================
 local function makeToggle(parent, text, x, y, w, init, callback)
-    local b = Instance.new("TextButton", parent); b.Size, b.Position = UDim2.fromOffset(w, 30), UDim2.fromOffset(x,y)
-    b.BackgroundColor3, b.BorderSizePixel, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = init and COLOR_ON or COLOR_OFF, 0, Enum.Font.GothamMedium, 12, C_WHITE, false
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    local b = Instance.new("TextButton", parent); b.Size, b.Position = UDim2.fromOffset(w, 26), UDim2.fromOffset(x,y)
+    b.BackgroundColor3, b.BorderSizePixel, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = init and COLOR_ON or COLOR_OFF, 0, Enum.Font.GothamMedium, 11, C_WHITE, false
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
     local function refresh() if b and b.Parent then b.Text = text .. (init and ": 开" or ": 关") end end
     refresh()
     keepConnection(b.MouseButton1Click:Connect(function()
@@ -375,10 +560,10 @@ local function makeToggle(parent, text, x, y, w, init, callback)
 end
 
 local function makeInput(parent, placeholder, x, y, w, value, callback)
-    local box = Instance.new("TextBox", parent); box.Size, box.Position, box.BackgroundColor3 = UDim2.fromOffset(w,30), UDim2.fromOffset(x,y), Color3.fromRGB(39,45,56)
+    local box = Instance.new("TextBox", parent); box.Size, box.Position, box.BackgroundColor3 = UDim2.fromOffset(w,26), UDim2.fromOffset(x,y), Color3.fromRGB(39,45,56)
     box.BorderSizePixel, box.ClearTextOnFocus, box.Font, box.PlaceholderText = 0, false, Enum.Font.Gotham, placeholder
-    box.Text, box.TextColor3, box.TextSize = tostring(value), C_WHITE, 12
-    Instance.new("UICorner", box).CornerRadius = UDim.new(0,6)
+    box.Text, box.TextColor3, box.TextSize = tostring(value), C_WHITE, 11
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0,5)
     keepConnection(box.FocusLost:Connect(function() 
         if not box or not box.Parent then return end
         local n = tonumber(box.Text); if n and n > 0 then callback(n) else box.Text = tostring(value) end 
@@ -386,22 +571,57 @@ local function makeInput(parent, placeholder, x, y, w, value, callback)
     return box
 end
 
+local function makeSlider(parent, text, x, y, w, min, max, value, callback)
+    local container = Instance.new("Frame", parent)
+    container.Size, container.Position, container.BackgroundTransparency = UDim2.fromOffset(w, 36), UDim2.fromOffset(x, y), 1
+    local label = Instance.new("TextLabel", container)
+    label.Size, label.Position, label.BackgroundTransparency = UDim2.fromOffset(120, 18), UDim2.fromOffset(0, 0), 1
+    label.Text, label.Font, label.TextSize, label.TextColor3, label.TextXAlignment = text .. ": " .. value, Enum.Font.GothamMedium, 10, C_WHITE, Enum.TextXAlignment.Left
+    local track = Instance.new("Frame", container)
+    track.Size, track.Position, track.BackgroundColor3, track.BorderSizePixel = UDim2.new(1, -20, 0, 5), UDim2.fromOffset(10, 22), Color3.fromRGB(45, 51, 62), 0
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+    local fill = Instance.new("Frame", track)
+    fill.Size, fill.BackgroundColor3, fill.BorderSizePixel = UDim2.new((value - min) / (max - min), 0, 1, 0), C_VIS, 0
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+    local btn = Instance.new("TextButton", track)
+    btn.Size, btn.AnchorPoint, btn.BackgroundColor3, btn.Text, btn.BorderSizePixel, btn.AutoButtonColor = UDim2.fromOffset(14, 14), Vector2.new(0.5, 0.5), C_WHITE, "", 0, false
+    btn.Position = UDim2.new((value - min) / (max - min), 0, 0.5, 0)
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+    local isDragging = false
+    local function updateFromInput(input)
+        if not container or not container.Parent then return end
+        local relX = input.Position.X - track.AbsolutePosition.X
+        local ratio = math.clamp(relX / track.AbsoluteSize.X, 0, 1)
+        local val = math.floor(min + (max - min) * ratio)
+        btn.Position = UDim2.new(ratio, 0, 0.5, 0)
+        fill.Size = UDim2.new(ratio, 0, 1, 0)
+        label.Text = text .. ": " .. val
+        callback(val)
+    end
+    keepConnection(btn.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then isDragging = true end end))
+    keepConnection(track.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then isDragging = true; updateFromInput(i) end end))
+    keepConnection(UIS.InputChanged:Connect(function(i) if isDragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then updateFromInput(i) end end))
+    keepConnection(UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then isDragging = false end end))
+    return container
+end
+
 -- ==================== 页签 1：透视设置 ====================
 local pg1 = pages[1]
-makeToggle(pg1, "透视总开关", 0, 0, 150, CFG.Enabled, function(v) CFG.Enabled = v end)
-makeToggle(pg1, "强盗功能开关", 156, 0, 150, ATM.Enabled, function(v) ATM.Enabled = v; CFG.Invasion = v end)
+makeToggle(pg1, "透视", 0, 0, 90, CFG.Enabled, function(v) CFG.Enabled = v end)
+makeToggle(pg1, "逃犯", 94, 0, 90, CFG.ShowFugitive, function(v) CFG.ShowFugitive = v end)
+makeToggle(pg1, "强盗", 188, 0, 90, ATM.Enabled, function(v) ATM.Enabled = v; State.Invasion = v end)
 
 local list = Instance.new("ScrollingFrame", pg1)
-list.Position, list.Size, list.BackgroundTransparency, list.BorderSizePixel, list.ScrollBarThickness = UDim2.fromOffset(0, 40), UDim2.new(1, 0, 1, -40), 1, 0, 2
+list.Position, list.Size, list.BackgroundTransparency, list.BorderSizePixel, list.ScrollBarThickness = UDim2.fromOffset(0, 34), UDim2.new(1, 0, 1, -34), 1, 0, 2
 local grid = Instance.new("UIGridLayout", list)
-grid.CellSize, grid.CellPadding, grid.SortOrder = UDim2.fromOffset(148, 30), UDim2.fromOffset(8, 6), Enum.SortOrder.LayoutOrder
+grid.CellSize, grid.CellPadding, grid.SortOrder = UDim2.fromOffset(90, 26), UDim2.fromOffset(4, 4), Enum.SortOrder.LayoutOrder
 
-local items = { {"Box","方框"}, {"Name","名字"}, {"Health","血条"}, {"Distance","距离"}, {"Tracer","射线"}, {"Skeleton","骨骼"}, {"TeamCheck","过滤队友"}, {"VisCheck","可见检测"} }
+local items = { {"Box","方框"}, {"Name","名字"}, {"Health","血条"}, {"Distance","距离"}, {"Tracer","射线"}, {"Skeleton","骨骼"}, {"TeamCheck","队友过滤"}, {"VisCheck","可见检测"} }
 for i, item in ipairs(items) do
     local key, label = item[1], item[2]
     local b = Instance.new("TextButton", list)
-    b.LayoutOrder, b.BorderSizePixel, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = i, 0, Enum.Font.GothamMedium, 11, C_WHITE, false
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0,5)
+    b.LayoutOrder, b.BorderSizePixel, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = i, 0, Enum.Font.GothamMedium, 10, C_WHITE, false
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0,4)
     local function refresh() if b and b.Parent then b.Text, b.BackgroundColor3 = label .. (CFG[key] and " ✓" or " ×"), CFG[key] and COLOR_ON or COLOR_OFF end end
     keepConnection(b.MouseButton1Click:Connect(function() if b and b.Parent then CFG[key] = not CFG[key]; refresh() end end))
     refresh()
@@ -410,51 +630,58 @@ end
 -- ==================== 页签 2：战斗设置 ====================
 local pg2 = pages[2]
 
--- 杀戮光环区
-local auraLabel = Instance.new("TextLabel", pg2); auraLabel.Size, auraLabel.Position, auraLabel.BackgroundTransparency = UDim2.new(1,0,0,20), UDim2.fromOffset(0,0), 1
-auraLabel.Text, auraLabel.Font, auraLabel.TextSize, auraLabel.TextColor3, auraLabel.TextXAlignment = "【 杀戮光环 】", Enum.Font.GothamBold, 12, Color3.fromRGB(255, 80, 80), Enum.TextXAlignment.Left
+local auraLabel = Instance.new("TextLabel", pg2); auraLabel.Size, auraLabel.Position, auraLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,0), 1
+auraLabel.Text, auraLabel.Font, auraLabel.TextSize, auraLabel.TextColor3, auraLabel.TextXAlignment = "【 杀戮光环 】", Enum.Font.GothamBold, 11, Color3.fromRGB(255, 80, 80), Enum.TextXAlignment.Left
+makeToggle(pg2, "光环", 0, 20, 90, State.auraEnabled, function(v) State.auraEnabled = v end)
+makeToggle(pg2, "警察", 94, 20, 90, CombatConfig.auraOnlyPolice, function(v) CombatConfig.auraOnlyPolice = v; if v then CombatConfig.auraOnlyCivilian = false end end)
+makeToggle(pg2, "平民", 188, 20, 90, CombatConfig.auraOnlyCivilian, function(v) CombatConfig.auraOnlyCivilian = v; if v then CombatConfig.auraOnlyPolice = false end end)
+makeInput(pg2, "范围", 0, 50, 90, CombatConfig.auraRange, function(v) CombatConfig.auraRange = v end)
+makeInput(pg2, "伤害", 94, 50, 90, CombatConfig.auraDamage, function(v) CombatConfig.auraDamage = v end)
+makeToggle(pg2, "检测", 188, 50, 90, CombatConfig.auraCombatCheck, function(v) CombatConfig.auraCombatCheck = v end)
 
-makeToggle(pg2, "光环开关", 0, 22, 100, CombatConfig.auraEnabled, function(v) CombatConfig.auraEnabled = v end)
-makeToggle(pg2, "只打警察", 104, 22, 100, CombatConfig.auraOnlyPolice, function(v) CombatConfig.auraOnlyPolice = v; if v then CombatConfig.auraOnlyCivilian = false end end)
-makeToggle(pg2, "只打平民", 208, 22, 100, CombatConfig.auraOnlyCivilian, function(v) CombatConfig.auraOnlyCivilian = v; if v then CombatConfig.auraOnlyPolice = false end end)
+local divider = Instance.new("Frame", pg2); divider.Size, divider.Position, divider.BackgroundColor3, divider.BackgroundTransparency = UDim2.new(1,0,0,1), UDim2.fromOffset(0, 82), Color3.new(1,1,1), 0.8
 
-makeInput(pg2, "光环范围", 0, 56, 100, CombatConfig.auraRange, function(v) CombatConfig.auraRange = v end)
-makeInput(pg2, "伤害倍率", 104, 56, 100, CombatConfig.auraDamage, function(v) CombatConfig.auraDamage = v end)
-makeToggle(pg2, "战斗检测", 208, 56, 100, CombatConfig.auraCombatCheck, function(v) CombatConfig.auraCombatCheck = v end)
+local cuffLabel = Instance.new("TextLabel", pg2); cuffLabel.Size, cuffLabel.Position, cuffLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,88), 1
+cuffLabel.Text, cuffLabel.Font, cuffLabel.TextSize, cuffLabel.TextColor3, cuffLabel.TextXAlignment = "【 自动手铐 】", Enum.Font.GothamBold, 11, Color3.fromRGB(255, 200, 100), Enum.TextXAlignment.Left
+makeToggle(pg2, "手铐", 0, 108, 90, State.autoCuff, function(v) State.autoCuff = v; if v then startAutoCuff() end end)
+makeToggle(pg2, "传送", 94, 108, 90, PoliceConfig.teleport, function(v) PoliceConfig.teleport = v end)
+makeToggle(pg2, "检测", 188, 108, 90, PoliceConfig.combatCheck, function(v) PoliceConfig.combatCheck = v end)
+makeInput(pg2, "范围", 0, 138, 90, PoliceConfig.range, function(v) PoliceConfig.range = v end)
+makeInput(pg2, "间隔", 94, 138, 90, PoliceConfig.delay, function(v) PoliceConfig.delay = v end)
 
-local divider = Instance.new("Frame", pg2); divider.Size, divider.Position, divider.BackgroundColor3, divider.BackgroundTransparency = UDim2.new(1,0,0,1), UDim2.fromOffset(0, 98), Color3.new(1,1,1), 0.8
+local divider2 = Instance.new("Frame", pg2); divider2.Size, divider2.Position, divider2.BackgroundColor3, divider2.BackgroundTransparency = UDim2.new(1,0,0,1), UDim2.fromOffset(0, 170), Color3.new(1,1,1), 0.8
 
--- 自动手铐区
-local cuffLabel = Instance.new("TextLabel", pg2); cuffLabel.Size, cuffLabel.Position, cuffLabel.BackgroundTransparency = UDim2.new(1,0,0,20), UDim2.fromOffset(0,108), 1
-cuffLabel.Text, cuffLabel.Font, cuffLabel.TextSize, cuffLabel.TextColor3, cuffLabel.TextXAlignment = "【 自动手铐 】", Enum.Font.GothamBold, 12, Color3.fromRGB(255, 200, 100), Enum.TextXAlignment.Left
-
-makeToggle(pg2, "手铐开关", 0, 130, 100, CuffState.autoCuff, function(v) CuffState.autoCuff = v; if v then startAutoCuff() end end)
-makeToggle(pg2, "自动传送", 104, 130, 100, PoliceConfig.teleport, function(v) PoliceConfig.teleport = v end)
-makeToggle(pg2, "战斗检测", 208, 130, 100, PoliceConfig.combatCheck, function(v) PoliceConfig.combatCheck = v end)
-
-makeInput(pg2, "手铐范围", 0, 164, 100, PoliceConfig.range, function(v) PoliceConfig.range = v end)
-makeInput(pg2, "执行间隔", 104, 164, 100, PoliceConfig.delay, function(v) PoliceConfig.delay = v end)
+local rapidLabel = Instance.new("TextLabel", pg2); rapidLabel.Size, rapidLabel.Position, rapidLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,176), 1
+rapidLabel.Text, rapidLabel.Font, rapidLabel.TextSize, rapidLabel.TextColor3, rapidLabel.TextXAlignment = "【 武器设置 】", Enum.Font.GothamBold, 11, Color3.fromRGB(0, 200, 255), Enum.TextXAlignment.Left
+makeToggle(pg2, "快速射击", 0, 196, 90, State.rapidFire, function(v) State.rapidFire = v end)
+makeSlider(pg2, "射速RPM", 94, 196, 180, 100, 5000, RapidFireConfig.rpm, function(v) RapidFireConfig.rpm = v end)
 
 -- ==================== 页签 3：功能设置 ====================
 local pg3 = pages[3]
 
-local ammoLabel = Instance.new("TextLabel", pg3); ammoLabel.Size, ammoLabel.Position, ammoLabel.BackgroundTransparency = UDim2.new(1,0,0,20), UDim2.fromOffset(0,0), 1
-ammoLabel.Text, ammoLabel.Font, ammoLabel.TextSize, ammoLabel.TextColor3, ammoLabel.TextXAlignment = "【 无限子弹 】", Enum.Font.GothamBold, 12, Color3.fromRGB(0, 150, 255), Enum.TextXAlignment.Left
+local baseLabel = Instance.new("TextLabel", pg3); baseLabel.Size, baseLabel.Position, baseLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,0), 1
+baseLabel.Text, baseLabel.Font, baseLabel.TextSize, baseLabel.TextColor3, baseLabel.TextXAlignment = "【 基础功能 】", Enum.Font.GothamBold, 11, Color3.fromRGB(0, 150, 255), Enum.TextXAlignment.Left
+makeToggle(pg3, "无限子弹", 0, 20, 90, State.infiniteAmmo, function(v) State.infiniteAmmo = v end)
+makeToggle(pg3, "隐身", 94, 20, 90, State.ghost, function(v) setGhostMode(v) end)
+makeToggle(pg3, "无限体力", 188, 20, 90, State.stamina, function(v) State.stamina = v end)
 
-makeToggle(pg3, "无限子弹开关", 0, 22, 150, AmmoState.infiniteAmmo, function(v) AmmoState.infiniteAmmo = v end)
+local survivalLabel = Instance.new("TextLabel", pg3); survivalLabel.Size, survivalLabel.Position, survivalLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,56), 1
+survivalLabel.Text, survivalLabel.Font, survivalLabel.TextSize, survivalLabel.TextColor3, survivalLabel.TextXAlignment = "【 生存与捡取 】", Enum.Font.GothamBold, 11, Color3.fromRGB(255, 200, 100), Enum.TextXAlignment.Left
+makeToggle(pg3, "防布娃娃", 0, 76, 90, State.noRagdoll, function(v) State.noRagdoll = v end)
+makeToggle(pg3, "防摔伤", 94, 76, 90, State.noFallDamage, function(v) State.noFallDamage = v end)
+makeToggle(pg3, "自动捡钱", 188, 76, 90, State.autoMoney, function(v) State.autoMoney = v end)
 
-local atmLabel = Instance.new("TextLabel", pg3); atmLabel.Size, atmLabel.Position, atmLabel.BackgroundTransparency = UDim2.new(1,0,0,20), UDim2.fromOffset(0,60), 1
-atmLabel.Text, atmLabel.Font, atmLabel.TextSize, atmLabel.TextColor3, atmLabel.TextXAlignment = "【 强盗设置 】", Enum.Font.GothamBold, 12, Color3.fromRGB(0, 255, 140), Enum.TextXAlignment.Left
-
-makeInput(pg3, "黑客延迟 (秒)", 0, 82, 150, ATM.Delay, function(v) ATM.Delay = v end)
+local atmLabel = Instance.new("TextLabel", pg3); atmLabel.Size, atmLabel.Position, atmLabel.BackgroundTransparency = UDim2.new(1,0,0,18), UDim2.fromOffset(0,112), 1
+atmLabel.Text, atmLabel.Font, atmLabel.TextSize, atmLabel.TextColor3, atmLabel.TextXAlignment = "【 强盗设置 】", Enum.Font.GothamBold, 11, Color3.fromRGB(0, 255, 140), Enum.TextXAlignment.Left
+makeInput(pg3, "黑客延迟", 0, 132, 100, ATM.Delay, function(v) ATM.Delay = v end)
 
 local exitBtn = Instance.new("TextButton", pg3)
-exitBtn.Size, exitBtn.Position, exitBtn.BackgroundColor3, exitBtn.Text = UDim2.new(1, 0, 0, 45), UDim2.fromOffset(0, 180), Color3.fromRGB(105, 43, 48), "彻底退出并卸载所有脚本"
-exitBtn.BorderSizePixel, exitBtn.Font, exitBtn.TextSize, exitBtn.TextColor3 = 0, Enum.Font.GothamBold, 13, C_WHITE
-Instance.new("UICorner", exitBtn).CornerRadius = UDim.new(0, 6)
+exitBtn.Size, exitBtn.Position, exitBtn.BackgroundColor3, exitBtn.Text = UDim2.new(1, 0, 0, 40), UDim2.fromOffset(0, 180), Color3.fromRGB(105, 43, 48), "彻底退出并卸载所有脚本"
+exitBtn.BorderSizePixel, exitBtn.Font, exitBtn.TextSize, exitBtn.TextColor3 = 0, Enum.Font.GothamBold, 12, C_WHITE
+Instance.new("UICorner", exitBtn).CornerRadius = UDim.new(0, 5)
 keepConnection(exitBtn.MouseButton1Click:Connect(function() if getgenv and getgenv().PYHub_Unload then getgenv().PYHub_Unload() end end))
 
--- ==================== 悬浮球拖动与切换 ====================
+-- ==================== 拖动与展开交互 ====================
 local dragging, dragStart, startPos, moved = false, nil, nil, 0
 keepConnection(orb.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -462,7 +689,6 @@ keepConnection(orb.InputBegan:Connect(function(input)
         keepConnection(input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end))
     end
 end))
-
 keepConnection(UIS.InputChanged:Connect(function(input)
     if not dragging or not dragStart then return end
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
@@ -471,7 +697,6 @@ keepConnection(UIS.InputChanged:Connect(function(input)
         orb.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
     end
 end))
-
 keepConnection(orb.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
         if moved < 12 then panel.Visible = not panel.Visible end
@@ -481,18 +706,22 @@ end))
 
 -- ==================== 统一卸载机制 ====================
 local function unload()
-    ATM.Enabled, CFG.Invasion = false, false
-    CuffState.autoCuff, CombatConfig.auraEnabled, AmmoState.infiniteAmmo = false, false, false
+    for k, _ in pairs(State) do
+        if type(State[k]) == "boolean" then State[k] = false end
+    end
+    ATM.Enabled = false
+    
+    if ghostRenderConn then pcall(function() ghostRenderConn:Disconnect() end) end
     if renderConnection then pcall(function() renderConnection:Disconnect() end) end
-    if auraConnection then pcall(function() auraConnection:Disconnect() end) end
-    if ammoConnection then pcall(function() ammoConnection:Disconnect() end) end
+    if mainLoopConnection then pcall(function() mainLoopConnection:Disconnect() end) end
+    
     for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     for plr, o in pairs(OBJ) do pcall(dropObj, o); OBJ[plr] = nil end
     if Canvas then pcall(function() Canvas:Destroy() end) end
     if gui then pcall(function() gui:Destroy() end) end
     if getgenv then getgenv().PYHub_Unload = nil end
-    print("[PYHub] 所有功能已安全卸载。")
+    print("[MM] 所有功能已彻底卸载。")
 end
-
 if getgenv then getgenv().PYHub_Unload = unload end
-print("[PYHub] 综合单面板加载完成 | 点击悬浮球 P 开启面板")
+
+print("[MM] 乱码修复版加载完成 | 悬浮球 P 开启面板")
