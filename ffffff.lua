@@ -900,6 +900,8 @@ if oldGui then oldGui:Destroy() end
 
 local gui = Instance.new("ScreenGui")
 gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset, gui.DisplayOrder = "MMHub_Main_UI", false, true, 999999
+-- 关键：Sibling 模式下子元素永远绘制在父元素之上，避免卡片背景盖住文字
+pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
 gui.Parent = guiParent
 
 local Theme = {
@@ -1134,7 +1136,7 @@ local function makeCard(page, code, name)
     local card = Instance.new("Frame", page)
     card.Size, card.BackgroundColor3, card.BackgroundTransparency, card.BorderSizePixel = UDim2.new(1, 0, 0, 0), Theme.surface, 0.15, 0
     card.AutomaticSize = Enum.AutomaticSize.Y
-    card.ZIndex = 11
+    card.ZIndex = 12
     corner(card, 10)
     stroke(card, Theme.stroke, 1, 0.45)
 
@@ -1145,19 +1147,23 @@ local function makeCard(page, code, name)
 
     local head = Instance.new("Frame", card)
     head.Size, head.BackgroundTransparency, head.BorderSizePixel = UDim2.new(1, 0, 0, 22), 1, 0
+    head.ZIndex = 13
     local c = Instance.new("TextLabel", head)
     c.Size, c.Position, c.BackgroundTransparency = UDim2.new(1, 0, 0, 10), UDim2.fromOffset(0, 0), 1
     c.Text, c.Font, c.TextSize, c.TextColor3, c.TextXAlignment = code, Enum.Font.GothamMedium, 8, Theme.accent, Enum.TextXAlignment.Left
+    c.ZIndex = 14
 
     local n = Instance.new("TextLabel", head)
     n.Size, n.Position, n.BackgroundTransparency = UDim2.new(1, 0, 0, 12), UDim2.fromOffset(0, 10), 1
     n.Text, n.Font, n.TextSize, n.TextColor3, n.TextXAlignment = name, Enum.Font.GothamBold, 10, Theme.sub, Enum.TextXAlignment.Left
+    n.ZIndex = 14
     return card
 end
 
 local function row(parent, height)
     local r = Instance.new("Frame", parent)
     r.Size, r.BackgroundTransparency, r.BorderSizePixel = UDim2.new(1, 0, 0, height), 1, 0
+    r.ZIndex = 13
     return r
 end
 
@@ -1165,7 +1171,7 @@ local function labelAt(parent, text, y, height, size, color, widthPad)
     local l = Instance.new("TextLabel", parent)
     l.Size, l.Position, l.BackgroundTransparency = UDim2.new(1, -(widthPad or 52), 0, height), UDim2.fromOffset(0, y), 1
     l.Text, l.Font, l.TextSize, l.TextColor3, l.TextXAlignment = text, Enum.Font.GothamMedium, size or 11, color or Theme.text, Enum.TextXAlignment.Left
-    l.TextTruncate = Enum.TextTruncate.AtEnd
+    l.TextTruncate, l.ZIndex = Enum.TextTruncate.AtEnd, 14
     return l
 end
 
@@ -1182,18 +1188,18 @@ local function addSwitch(parent, label, sub, tbl, key, onChange, dangerText)
     local hit = Instance.new("TextButton", r)
     hit.Name = "SW_" .. tostring(key)
     hit.Size, hit.BackgroundTransparency, hit.BorderSizePixel, hit.Text, hit.AutoButtonColor = UDim2.fromScale(1, 1), 1, 0, "", false
-    hit.ZIndex = 2
+    hit.ZIndex = 14
 
     local track = Instance.new("Frame", hit)
     track.Name = "Track_" .. tostring(key)
     track.Size, track.Position, track.AnchorPoint, track.BackgroundColor3, track.BorderSizePixel = UDim2.fromOffset(38, 20), UDim2.new(1, -2, 0.5, 0), Vector2.new(1, 0.5), Theme.surface2, 0
-    track.ZIndex = 3
+    track.ZIndex = 15
     corner(track, 10)
 
     local knob = Instance.new("Frame", track)
     knob.Name = "Knob_" .. tostring(key)
     knob.Size, knob.Position, knob.BackgroundColor3, knob.BorderSizePixel = UDim2.fromOffset(16, 16), UDim2.fromOffset(2, 2), Theme.text, 0
-    knob.ZIndex = 4
+    knob.ZIndex = 16
     corner(knob, 8)
 
     local function paint(animate)
@@ -1237,7 +1243,7 @@ local function addInput(parent, label, placeholder, tbl, key, onChange)
     box.BackgroundColor3, box.BorderSizePixel = Theme.surface2, 0
     box.Text, box.TextSize, box.TextColor3, box.Font = tostring(tbl[key]), 11, Theme.text, Enum.Font.Gotham
     box.PlaceholderText, box.PlaceholderColor3, box.TextXAlignment = placeholder or "", Theme.sub, Enum.TextXAlignment.Center
-    box.ClearTextOnFocus, box.ZIndex = false, 12
+    box.ClearTextOnFocus, box.ZIndex = false, 14
     corner(box, 6)
     local bs = stroke(box, Theme.stroke, 1, 0.35)
 
@@ -1270,22 +1276,23 @@ local function addSlider(parent, label, min, max, tbl, key, onChange)
     valueLbl.Name = "VAL_" .. tostring(key)
     valueLbl.Size, valueLbl.Position, valueLbl.BackgroundTransparency = UDim2.fromOffset(60, 14), UDim2.new(1, -60, 0, 2), 1
     valueLbl.Text, valueLbl.Font, valueLbl.TextSize, valueLbl.TextColor3, valueLbl.TextXAlignment = tostring(tbl[key]), Enum.Font.GothamBold, 10, Theme.accent, Enum.TextXAlignment.Right
+    valueLbl.ZIndex = 14
 
     local track = Instance.new("Frame", r)
     track.Name = "SL_" .. tostring(key)
     track.Size, track.BackgroundColor3, track.BorderSizePixel = UDim2.new(1, 0, 0, 4), Theme.surface2, 0
-    track.Position, track.ZIndex = UDim2.fromOffset(0, 30), 12
+    track.Position, track.ZIndex = UDim2.fromOffset(0, 30), 15
     corner(track, 2)
 
     local fill = Instance.new("Frame", track)
     fill.Size, fill.BackgroundColor3, fill.BorderSizePixel = UDim2.new(0, 0, 1, 0), Theme.accent, 0
-    fill.ZIndex = 13
+    fill.ZIndex = 16
     corner(fill, 2)
     grad(fill, Theme.accent, Theme.accent2, 0)
 
     local knob = Instance.new("Frame", track)
     knob.Size, knob.BackgroundColor3, knob.BorderSizePixel, knob.AnchorPoint = UDim2.fromOffset(10, 10), Theme.text, 0, Vector2.new(0.5, 0.5)
-    knob.Position, knob.ZIndex = UDim2.new(0, 0, 0.5, 0), 14
+    knob.Position, knob.ZIndex = UDim2.new(0, 0, 0.5, 0), 17
     corner(knob, 5)
 
     local function paint(val, notify)
@@ -1334,7 +1341,7 @@ local function addButton(parent, name, text, color, onPressed)
     b.Name = name
     b.Size, b.BackgroundColor3, b.BackgroundTransparency, b.Text = UDim2.new(1, 0, 0, 34), color, 0.05, text
     b.BorderSizePixel, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = 0, Enum.Font.GothamBold, 11, Theme.text, false
-    b.ZIndex = 12
+    b.ZIndex = 14
     corner(b, 8)
     stroke(b, color, 1, 0.55)
     keepConnection(b.MouseButton1Click:Connect(onPressed))
@@ -1344,6 +1351,7 @@ end
 local function addDivider(parent)
     local d = Instance.new("Frame", parent)
     d.Size, d.BackgroundColor3, d.BackgroundTransparency, d.BorderSizePixel = UDim2.new(1, 0, 0, 1), Theme.stroke, 0.55, 0
+    d.ZIndex = 13
     return d
 end
 
@@ -1542,7 +1550,7 @@ nameBox.Size, nameBox.Position, nameBox.AnchorPoint = UDim2.fromOffset(130, 28),
 nameBox.BackgroundColor3, nameBox.BorderSizePixel = Theme.surface2, 0
 nameBox.Text, nameBox.TextSize, nameBox.TextColor3, nameBox.Font = "默认配置", 11, Theme.text, Enum.Font.Gotham
 nameBox.PlaceholderText, nameBox.PlaceholderColor3, nameBox.TextXAlignment = "如 打架 / 逃跑", Theme.sub, Enum.TextXAlignment.Center
-nameBox.ClearTextOnFocus, nameBox.ZIndex = false, 12
+nameBox.ClearTextOnFocus, nameBox.ZIndex = false, 14
 corner(nameBox, 6)
 stroke(nameBox, Theme.stroke, 1, 0.35)
 
@@ -1551,7 +1559,7 @@ c10status.Name = "CfgStatus"
 c10status.Size, c10status.Position, c10status.BackgroundTransparency = UDim2.new(1, 0, 0, 24), UDim2.fromOffset(0, 0), 1
 c10status.Text, c10status.Font, c10status.TextSize, c10status.TextColor3 = "存档写入执行器目录：" .. CFG_PREFIX .. "名字.json", Enum.Font.Gotham, 9, Theme.sub
 c10status.TextXAlignment, c10status.TextYAlignment, c10status.TextWrapped = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top, true
-c10status.ZIndex = 12
+c10status.ZIndex = 14
 
 local cfgBtnRow = row(c10, 36)
 local cfgBtnLayout = Instance.new("UIListLayout", cfgBtnRow)
@@ -1562,7 +1570,7 @@ local function smallBtn(parent, name, text, color)
     b.Name = name
     b.Size, b.BackgroundColor3, b.BackgroundTransparency, b.Text = UDim2.new(1 / 3, -4, 0, 32), color, 0.05, text
     b.BorderSizePixel, b.Font, b.TextSize, b.TextColor3, b.AutoButtonColor = 0, Enum.Font.GothamBold, 10, Theme.text, false
-    b.ZIndex = 12
+    b.ZIndex = 14
     corner(b, 7)
     return b
 end
@@ -1574,6 +1582,7 @@ local cfgRefresh = smallBtn(cfgBtnRow, "CfgRefresh", "刷新", Theme.surface2)
 local cfgListBody = Instance.new("Frame", c10)
 cfgListBody.Size, cfgListBody.BackgroundTransparency, cfgListBody.BorderSizePixel = UDim2.new(1, 0, 0, 0), 1, 0
 cfgListBody.AutomaticSize = Enum.AutomaticSize.Y
+cfgListBody.ZIndex = 13
 local cfgListLayout = Instance.new("UIListLayout", cfgListBody)
 cfgListLayout.Padding, cfgListLayout.SortOrder = UDim.new(0, 6), Enum.SortOrder.LayoutOrder
 
@@ -1608,6 +1617,7 @@ local function rebuildConfigList()
         local empty = Instance.new("TextLabel", cfgListBody)
         empty.Size, empty.BackgroundTransparency, empty.Text = UDim2.new(1, 0, 0, 22), 1, "还没有存档，输入名字后点「保存」"
         empty.Font, empty.TextSize, empty.TextColor3, empty.TextXAlignment = Enum.Font.Gotham, 9, Theme.sub, Enum.TextXAlignment.Left
+        empty.ZIndex = 14
         table.insert(cfgRows, empty)
         return
     end
@@ -1615,26 +1625,27 @@ local function rebuildConfigList()
         local line = Instance.new("Frame", cfgListBody)
         line.Name = "CfgRow" .. i
         line.Size, line.BackgroundColor3, line.BackgroundTransparency, line.BorderSizePixel = UDim2.new(1, 0, 0, 34), Theme.surface2, 0.35, 0
+        line.ZIndex = 14
         corner(line, 7)
 
         local lbl = Instance.new("TextLabel", line)
         lbl.Size, lbl.Position, lbl.BackgroundTransparency = UDim2.new(1, -124, 0, 14), UDim2.fromOffset(10, 10), 1
         lbl.Text, lbl.Font, lbl.TextSize, lbl.TextColor3, lbl.TextXAlignment = entry.name, Enum.Font.GothamMedium, 10, Theme.text, Enum.TextXAlignment.Left
-        lbl.TextTruncate, lbl.ZIndex = Enum.TextTruncate.AtEnd, 12
+        lbl.TextTruncate, lbl.ZIndex = Enum.TextTruncate.AtEnd, 15
 
         local loadB = Instance.new("TextButton", line)
         loadB.Name = "CfgRowLoad" .. i
         loadB.Size, loadB.Position, loadB.BackgroundColor3, loadB.Text = UDim2.fromOffset(56, 26), UDim2.fromOffset(0, 4), Theme.accent, "加载"
         loadB.Position = UDim2.new(1, -122, 0, 4)
         loadB.BorderSizePixel, loadB.Font, loadB.TextSize, loadB.TextColor3, loadB.AutoButtonColor = 0, Enum.Font.GothamBold, 9, Color3.fromRGB(10, 24, 16), false
-        loadB.ZIndex = 12
+        loadB.ZIndex = 15
         corner(loadB, 6)
 
         local delB = Instance.new("TextButton", line)
         delB.Name = "CfgRowDel" .. i
         delB.Size, delB.Position, delB.BackgroundColor3, delB.Text = UDim2.fromOffset(56, 26), UDim2.new(1, -60, 0, 4), Theme.danger, "删除"
         delB.BorderSizePixel, delB.Font, delB.TextSize, delB.TextColor3, delB.AutoButtonColor = 0, Enum.Font.GothamBold, 9, Color3.fromRGB(30, 10, 12), false
-        delB.ZIndex = 12
+        delB.ZIndex = 15
         corner(delB, 6)
 
         keepConnection(loadB.MouseButton1Click:Connect(function()
@@ -1689,6 +1700,21 @@ local notes = Instance.new("TextLabel", c11)
 notes.Size, notes.BackgroundTransparency = UDim2.new(1, 0, 0, 42), 1
 notes.Text = "存档文件保存在执行器的 workspace 目录，换号/重开软件都不会丢。加载存档会同步所有开关、输入框和滑块；危险功能同样会生效，请自行确认。"
 notes.Font, notes.TextSize, notes.TextColor3, notes.TextXAlignment, notes.TextYAlignment, notes.TextWrapped = Enum.Font.Gotham, 9, Theme.sub, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top, true
+notes.ZIndex = 14
+
+-- 兜底：页面内任何低于卡片层的元素统一抬到 13，避免被卡片背景盖住
+for _, page in ipairs(pages) do
+    local okDesc, descs = pcall(function() return page:GetDescendants() end)
+    if okDesc and type(descs) == "table" then
+        for _, d in ipairs(descs) do
+            local okIs, isGui = pcall(function() return d:IsA("GuiObject") end)
+            if okIs and isGui then
+                local z = d.ZIndex
+                if type(z) == "number" and z < 13 then d.ZIndex = 13 end
+            end
+        end
+    end
+end
 
 --==============================================================
 -- 面板开关动效
