@@ -67,9 +67,72 @@ local function GetCharacter(player)
     return character, humanoid, root
 end
 
+-- 只要模型还在就返回根部件（尸体/倒地也算），专门给自动手铐用
+local function GetTargetRoot(player)
+    if not player then return nil end
+    local character = player.Character
+    if character then
+        local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso") or character:FindFirstChild("UpperTorso")
+        if root then return root end
+    end
+    -- 尸体模型被移出 Character 时，按玩家名去 Characters 容器里找
+    local chars = workspace:FindFirstChild("Characters")
+    local body = chars and chars:FindFirstChild(player.Name)
+    if body and body:IsA("Model") then
+        return body:FindFirstChild("HumanoidRootPart") or body:FindFirstChild("Torso") or body:FindFirstChild("UpperTorso")
+    end
+    return nil
+end
+
+-- 存活判定：排除尸体、倒地、死亡状态，以及刚重生的目标
+local DEATH_ATTRS = {"Dead", "IsDead", "Downed", "Knocked", "Unconscious"}
+local spawnGuard = {}
+local SPAWN_GUARD = 1.5
+
+local function trackSpawn(player, initial)
+    if not player then return end
+    -- 脚本刚加载时不为现有玩家加保护期，避免开局 1.5 秒铐不了活人
+    if not initial then spawnGuard[player] = os.clock() end
+    local function hookHumanoid(char)
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            keepConnection(hum.Died:Connect(function()
+                spawnGuard[player] = os.clock()
+            end))
+        end
+    end
+    keepConnection(player.CharacterAdded:Connect(function(char)
+        spawnGuard[player] = os.clock()
+        task.delay(0.2, function() pcall(hookHumanoid, char) end)
+    end))
+    hookHumanoid(player.Character)
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    pcall(trackSpawn, plr, true)
+end
+keepConnection(Players.PlayerAdded:Connect(function(plr) pcall(trackSpawn, plr, false) end))
+keepConnection(Players.PlayerRemoving:Connect(function(plr) spawnGuard[plr] = nil end))
+
 local function IsAlive(player)
-    local _, humanoid = GetCharacter(player)
-    return humanoid ~= nil and humanoid.Health > 0
+    if not player then return false end
+    local guard = spawnGuard[player]
+    if guard and (os.clock() - guard) < SPAWN_GUARD then return false end
+
+    local character, humanoid, root = GetCharacter(player)
+    if not character or not humanoid or not root then return false end
+    if humanoid.Health <= 0 then return false end
+
+    local okState, state = pcall(function() return humanoid:GetState() end)
+    if okState and state == Enum.HumanoidStateType.Dead then return false end
+
+    for _, attr in ipairs(DEATH_ATTRS) do
+        if player:GetAttribute(attr) == true or character:GetAttribute(attr) == true then
+            return false
+        end
+    end
+    return true
 end
 
 local function inCombat(player, enabled)
@@ -497,8 +560,9 @@ local function startAutoCuff()
             local _, _, myRoot = GetCharacter(LocalPlayer)
             if myRoot and PlayerFunc then
                 for _, player in ipairs(Players:GetPlayers()) do
-                    if player ~= LocalPlayer and IsAlive(player) and inCombat(player, PoliceConfig.combatCheck) then
-                        local _, _, root = GetCharacter(player)
+                    -- 故意不判断存活：尸体、倒地、正在死亡动画里的目标同样要能铐
+                    if player ~= LocalPlayer and inCombat(player, PoliceConfig.combatCheck) then
+                        local root = GetTargetRoot(player)
                         if root and (root.Position - myRoot.Position).Magnitude <= PoliceConfig.range then
                             pcall(function() PlayerFunc:InvokeServer("handcuff", player, false) end)
                         end
@@ -888,6 +952,7 @@ function ConfigStore.delete(path, name)
     return true
 end
 
+local function mountUI()
 --==============================================================
 -- UI 构建 · MMHub 2.0 现代面板
 -- 深色卡片 / 侧栏导航 / 自绘开关 / 动效 / 通知
@@ -1794,3 +1859,6 @@ end
 if getgenv then getgenv().MMHub_Unload = unload end
 
 print("[MMHub] Wanted & 1500m 版本加载完成 | 悬浮球 M 开启面板")
+end
+
+mountUI()
