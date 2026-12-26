@@ -17,6 +17,8 @@
         默认「圈内」模式保持原来的 FOV+准心最近逻辑。
    无限体力：并入主脚本，只保留「无限体力: 开/关」一个开关；模块、
         类、状态表都在后台静默探测，不显示探测面板。
+   无后坐力：并入主脚本，只保留「无后坐力: 开/关」一个开关；后台把
+        Tool 的 Recoil 属性锁定为 0，属性变化会自动压回，不显示探测面板。
    ============================================================ ]]
 
 local VERSION = "merged+esp5"
@@ -56,6 +58,7 @@ stopPrevious(G.EH_TRACK_STOP)
 stopPrevious(G.EH_STOPSTICK_REDIRECT_STOP)
 stopPrevious(G.EH_AUTOSTICK_STOP)
 stopPrevious(G.EH_STAMINA_STOP)
+stopPrevious(G.EH_NORECOIL_STOP)
 
 local unpackFn = nil
 if type(unpack) == "function" then
@@ -116,6 +119,7 @@ local CFG = {
   stick = false,      -- 破胎器手动投掷落点重定向
   aimMode = "fov",    -- fov: 原FOV逻辑；enemy: 屏幕内非队友里离准心最近
   stamina = false,    -- 无限体力：只保留一个开关，探测在后台静默进行
+  noRecoil = false,   -- 无后坐力：只保留一个开关，Tool.Recoil 后台锁定为 0
 }
 
 -- 钩子只读这些数，不碰 Instance
@@ -138,7 +142,7 @@ local STICK = { valid = false, x = 0, y = 0, z = 0, name = "" }
 -- UI / 循环状态
 --==============================================================
 local gui, panel, circleGui, circle, miniBtn, espGui
-local toggleBtn, fovBtn, teamBtn, wallBtn, espPlayersBtn, espTeamBtn, espWantedBtn, taserWantedBtn, stickBtn, aimModeBtn, staminaBtn, statusLabel
+local toggleBtn, fovBtn, teamBtn, wallBtn, espPlayersBtn, espTeamBtn, espWantedBtn, taserWantedBtn, stickBtn, aimModeBtn, staminaBtn, noRecoilBtn, statusLabel
 local introGui = nil
 local introToken = 0
 local staminaKick = false
@@ -847,15 +851,18 @@ local function drawESPPlayer(plr, cam, vp, myTeamKey)
     return
   end
 
-  local h = math.abs(bottom.Y - top.Y)
-  if h < 6 then
-    if e then e.holder.Visible = false end
-    return
-  end
-  local w = h * 0.52
-  if w < 4 then w = 4 end
+  -- 原逻辑：屏幕像素高度 < 6 就直接隐藏，远距离大约 300m 时会触发。
+  -- 现在不再按像素高度隐藏：小于阈值时钳制到最小框，仍继续绘制。
+  local rawH = math.abs(bottom.Y - top.Y)
+  local h = math.max(4, rawH)
+  local w = math.max(3, h * 0.52)
   local x = mid.X - w * 0.5
-  local y = math.min(top.Y, bottom.Y)
+  local y
+  if rawH < 4 then
+    y = mid.Y - h * 0.5
+  else
+    y = math.min(top.Y, bottom.Y)
+  end
   if x + w < 0 or x > vp.X or y + h < 0 or y > vp.Y then
     if e then e.holder.Visible = false end
     return
@@ -1051,6 +1058,9 @@ local function refreshButtonLabels()
   end
   if staminaBtn then
     staminaBtn.Text = "无限体力: " .. (CFG.stamina and "开" or "关")
+  end
+  if noRecoilBtn then
+    noRecoilBtn.Text = "无后坐力: " .. (CFG.noRecoil and "开" or "关")
   end
 end
 
@@ -1404,6 +1414,120 @@ local function setStamina(on)
   refreshButtonLabels()
 end
 
+--==============================================================
+-- 无后坐力（只在面板保留一个开关；所有探测/属性监听都在后台）
+--==============================================================
+local NR = { tracked = {}, lastScan = 0 }
+
+local function isRecoilAttrName(name)
+  return type(name) == "string"
+    and string.find(string.lower(name), "recoil", 1, true) ~= nil
+end
+
+local function collectNoRecoilTools()
+  local list, seen = {}, {}
+  local char = LP.Character
+  local function add(tool)
+    if tool and tool:IsA("Tool") and not seen[tool] then
+      seen[tool] = true
+      list[#list + 1] = tool
+    end
+  end
+  if char then
+    for _, c in ipairs(char:GetChildren()) do add(c) end
+  end
+  local bp = LP:FindFirstChild("Backpack")
+  if bp then
+    for _, c in ipairs(bp:GetChildren()) do add(c) end
+  end
+  return list
+end
+
+local function hookNoRecoilTool(tool)
+  if not CFG.noRecoil or not tool or not tool:IsA("Tool") then return end
+  local okA, attrs = pcall(function() return tool:GetAttributes() end)
+  if not okA or type(attrs) ~= "table" then return end
+
+  local rec = NR.tracked[tool]
+  if not rec then
+    rec = {}
+    NR.tracked[tool] = rec
+  end
+
+  for name, value in pairs(attrs) do
+    if isRecoilAttrName(name) and type(value) == "number" then
+      local entry = rec[name]
+      if not entry then
+        entry = { orig = value, conn = nil }
+        rec[name] = entry
+        local okS, sig = pcall(function() return tool:GetAttributeChangedSignal(name) end)
+        if okS and sig then
+          local okC, conn = pcall(function()
+            return sig:Connect(function()
+              if not CFG.noRecoil then return end
+              local v = tool:GetAttribute(name)
+              if type(v) == "number" and v ~= 0 then
+                entry.orig = v
+                pcall(function() tool:SetAttribute(name, 0) end)
+              end
+            end)
+          end)
+          if okC then entry.conn = conn end
+        end
+      elseif value ~= 0 then
+        entry.orig = value
+      end
+      if value ~= 0 then
+        pcall(function() tool:SetAttribute(name, 0) end)
+      end
+    end
+  end
+end
+
+local function restoreNoRecoil()
+  for tool, rec in pairs(NR.tracked) do
+    for name, entry in pairs(rec) do
+      if entry.conn then
+        pcall(function() entry.conn:Disconnect() end)
+        entry.conn = nil
+      end
+      if tool.Parent ~= nil then
+        local ok, current = pcall(function() return tool:GetAttribute(name) end)
+        if ok and current ~= nil then
+          pcall(function() tool:SetAttribute(name, entry.orig) end)
+        end
+      end
+    end
+  end
+  NR.tracked = {}
+end
+
+local function scanNoRecoil()
+  if not CFG.noRecoil then return end
+  for _, tool in ipairs(collectNoRecoilTools()) do
+    hookNoRecoilTool(tool)
+  end
+  NR.lastScan = os.clock()
+end
+
+local function onNoRecoilTick()
+  if not CFG.noRecoil then return end
+  local now = os.clock()
+  if now - (NR.lastScan or 0) >= 0.1 then
+    scanNoRecoil()
+  end
+end
+
+local function setNoRecoil(on)
+  CFG.noRecoil = on
+  if on then
+    scanNoRecoil()
+  else
+    restoreNoRecoil()
+  end
+  refreshButtonLabels()
+end
+
 local function stop()
   introToken = introToken + 1
   if introGui then
@@ -1413,6 +1537,7 @@ local function stop()
   CFG.active = false
   CFG.stick = false
   CFG.stamina = false
+  CFG.noRecoil = false
   AIM.valid = false
   STICK.valid = false
   STICK.name = ""
@@ -1428,6 +1553,7 @@ local function stop()
     staminaCharConn = nil
   end
   restoreStaminaPatches()
+  restoreNoRecoil()
   removeHook()
   if gui then pcall(function() gui:Destroy() end) end
   if circleGui then pcall(function() circleGui:Destroy() end) end
@@ -1555,16 +1681,17 @@ local function buildUI()
     if not ok then setError(tostring(err)); updateStatus() end
   end)
 
-  fovBtn = makeButton(10, 66, 94, 26, "FOV: 320")
-  teamBtn = makeButton(110, 66, 94, 26, "队友: 过滤")
-  wallBtn = makeButton(10, 97, 94, 26, "穿墙: 过滤")
-  espPlayersBtn = makeButton(110, 97, 94, 26, "玩家ESP: 关")
-  espTeamBtn = makeButton(10, 128, 94, 26, "队伍ESP: 关")
-  espWantedBtn = makeButton(110, 128, 94, 26, "通缉ESP: 关")
-  taserWantedBtn = makeButton(10, 159, 94, 26, "电击枪: 仅通缉", 11)
-  stickBtn = makeButton(110, 159, 94, 26, "破胎器: 关", 11)
-  aimModeBtn = makeButton(10, 190, 94, 26, "瞄准: 圈内", 10)
-  staminaBtn = makeButton(110, 190, 94, 26, "无限体力: 关", 10)
+  fovBtn = makeButton(10, 64, 94, 26, "FOV: 320")
+  teamBtn = makeButton(110, 64, 94, 26, "队友: 过滤")
+  wallBtn = makeButton(10, 92, 94, 26, "穿墙: 过滤")
+  espPlayersBtn = makeButton(110, 92, 94, 26, "玩家ESP: 关")
+  espTeamBtn = makeButton(10, 120, 94, 26, "队伍ESP: 关")
+  espWantedBtn = makeButton(110, 120, 94, 26, "通缉ESP: 关")
+  taserWantedBtn = makeButton(10, 148, 94, 26, "电击枪: 仅通缉", 11)
+  stickBtn = makeButton(110, 148, 94, 26, "破胎器: 关", 11)
+  aimModeBtn = makeButton(10, 176, 94, 26, "瞄准: 圈内", 10)
+  staminaBtn = makeButton(110, 176, 94, 26, "无限体力: 关", 10)
+  noRecoilBtn = makeButton(10, 204, 194, 26, "无后坐力: 关", 11)
 
   local function afterChange()
     pcall(refreshButtonLabels)
@@ -1613,12 +1740,16 @@ local function buildUI()
     local ok, err = pcall(function() setStamina(not CFG.stamina) end)
     if not ok then setError(tostring(err)); updateStatus() end
   end)
+  noRecoilBtn.MouseButton1Click:Connect(function()
+    local ok, err = pcall(function() setNoRecoil(not CFG.noRecoil) end)
+    if not ok then setError(tostring(err)); updateStatus() end
+  end)
 
   statusLabel = Instance.new("TextLabel")
   statusLabel.Parent = panel
   statusLabel.BackgroundTransparency = 1
-  statusLabel.Position = UDim2.new(0, 10, 0, 222)
-  statusLabel.Size = UDim2.new(1, -20, 0, 44)
+  statusLabel.Position = UDim2.new(0, 10, 0, 234)
+  statusLabel.Size = UDim2.new(1, -20, 0, 36)
   statusLabel.Font = Enum.Font.Code
   statusLabel.TextSize = 11
   statusLabel.TextColor3 = Color3.fromRGB(170, 220, 190)
@@ -1814,6 +1945,7 @@ end
 --==============================================================
 local function onRender()
   pcall(onStaminaTick)
+  pcall(onNoRecoilTick)
   local cam = WS.CurrentCamera
   if cam and circle then
     local vp = cam.ViewportSize
